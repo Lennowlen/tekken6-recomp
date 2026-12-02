@@ -91,25 +91,34 @@ if (-not $SkipCodegen) {
     if (-not $Iso -and -not (Test-Path "game")) {
         Fail "pass -Iso with your own Tekken 6 ISO (game data is never committed)"
     }
-    Step "extracting the ISO"
-    $extract = "build/host/tekken6_extract.exe"
+    Step "building the ISO extractor"
+    # xdvdfs_tool has no dependencies beyond the standard library, so it is built
+    # on its own instead of through the project configure.
+    $extract = "build/host/xdvdfs_tool.exe"
     if (-not (Test-Path $extract)) {
-        $extract = Get-ChildItem "build" -Recurse -Filter "*extract*.exe" -ErrorAction SilentlyContinue |
-            Select-Object -First 1 -ExpandProperty FullName
+        New-Item -ItemType Directory -Force build/host | Out-Null
+        & clang++ --target=x86_64-w64-windows-gnu -std=c++20 -O2 `
+            tools/xdvdfs/main.cpp tools/xdvdfs/memory_mapped_file.cpp -o $extract
+        if ($LASTEXITCODE -ne 0) { Fail "could not build xdvdfs_tool" }
     }
+
+    Step "extracting the ISO"
     if ($Iso) {
-        if (-not $extract) { Fail "no ISO extractor built; run without -SkipSdk first" }
-        & $extract $Iso game
-        if ($LASTEXITCODE -ne 0) { Fail "ISO extraction failed" }
+        if (Test-Path game) { Write-Host "game/ exists; skipping extraction" }
+        else {
+            New-Item -ItemType Directory -Force game | Out-Null
+            & $extract extract-all $Iso game
+            if ($LASTEXITCODE -ne 0) { Fail "ISO extraction failed" }
+        }
     }
 
     Step "generating guest code"
-    $codegen = "third_party/rexglue-sdk/out/linux-amd64/rexglue"
+    $codegen = "third_party/rexglue-sdk/out/win-amd64/rexglue.exe"
     foreach ($candidate in @(
         "third_party/rexglue-sdk/out/windows-amd64/rexglue.exe",
         "third_party/rexglue-sdk/out/linux-amd64/rexglue",
         "build/sdk-native/rexglue.exe",
-        "build/sdk-native/rexglue"
+        "build/sdk-native/rexglue", "third_party/rexglue-sdk/out/win-amd64/rexglue.exe"
     )) { if (Test-Path $candidate) { $codegen = $candidate; break } }
     if (-not (Test-Path $codegen)) { Fail "rexglue codegen not found" }
     & $codegen codegen tekken6_manifest.toml
@@ -138,12 +147,12 @@ if (-not $SkipNative) {
 Step "packaging the APK"
 $jni = "android/app/src/main/jniLibs/arm64-v8a"
 New-Item -ItemType Directory -Force $jni | Out-Null
+# The SDK reports Android as linux-arm64, so its runtime lands there.
 $libs = @(
     "build/android-arm64/libmain.so",
-    "third_party/rexglue-sdk/out/android-arm64/librexruntime.so",
-    "third_party/rexglue-sdk/out/android-arm64/librexruntime.so",
     "build/android-arm64/librexgpu-xenos.so",
-    "build/android-arm64/libtekken6helper.so"
+    "build/android-arm64/libtekken6helper.so",
+    "third_party/rexglue-sdk/out/linux-arm64/librexruntime.so"
 )
 foreach ($lib in $libs) {
     if (Test-Path $lib) { Copy-Item $lib $jni -Force; Write-Host "staged $(Split-Path -Leaf $lib)" }
