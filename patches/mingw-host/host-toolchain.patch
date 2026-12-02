@@ -1,0 +1,123 @@
+﻿diff --git a/include/rex/string/numeric.h b/include/rex/string/numeric.h
+index 9675532c..3cbdd9ff 100644
+--- a/include/rex/string/numeric.h
++++ b/include/rex/string/numeric.h
+@@ -26,7 +26,7 @@
+ #include <rex/string/utf8.h>
+ #include <rex/vec128.h>
+ 
+-#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID || defined(_LIBCPP_VERSION)
+ #include <locale.h>
+ #endif
+ 
+@@ -114,7 +114,7 @@ inline T ifs(const std::string_view value, bool force_hex) {
+   return result;
+ }
+ 
+-#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID || defined(_LIBCPP_VERSION)
+ template <typename T>
+ inline std::from_chars_result portable_float_from_chars(const char* first, const char* last,
+                                                         T& value) {
+@@ -189,7 +189,7 @@ inline T fpfs(const std::string_view value, bool force_hex) {
+     }
+     std::memcpy(&result, &pun, sizeof(PUN));
+   } else {
+-#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID || defined(_LIBCPP_VERSION)
+     auto [p, error] = portable_float_from_chars(range.data(), range.data() + range.size(), result);
+ #else
+     auto [p, error] = std::from_chars(range.data(), range.data() + range.size(), result,
+@@ -316,7 +316,7 @@ inline vec128_t from_string<vec128_t>(const std::string_view value, bool force_h
+         assert_always();
+         return vec128_t();
+       }
+-#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID || defined(_LIBCPP_VERSION)
+       auto result = detail::portable_float_from_chars(p, end, v.f32[i]);
+ #else
+       auto result = std::from_chars(p, end, v.f32[i], std::chars_format::general);
+diff --git a/src/core/timer_queue.cpp b/src/core/timer_queue.cpp
+index 5cfea058..5d173dd5 100644
+--- a/src/core/timer_queue.cpp
++++ b/src/core/timer_queue.cpp
+@@ -10,6 +10,8 @@
+  */
+ 
+ #include <algorithm>
++#include <atomic>
++#include <thread>
+ #include <forward_list>
+ 
+ #include <disruptorplus/multi_threaded_claim_strategy.hpp>
+@@ -39,12 +41,11 @@ class TimerQueue {
+         claim_strategy_(kWaitCount, wait_strategy_),
+         consumed_(wait_strategy_) {
+     claim_strategy_.add_claim_barrier(consumed_);
+-    dispatch_thread_ =
+-        std::jthread([this](std::stop_token stop_token) { TimerThreadMain(stop_token); });
++    dispatch_thread_ = std::thread([this] { TimerThreadMain(); });
+   }
+ 
+   ~TimerQueue() {
+-    dispatch_thread_.request_stop();
++    stop_requested_.store(true);
+ 
+     // Kick dispatch thread to check stop token
+     auto wait_item = std::make_shared<WaitItem>(nullptr, nullptr, this, clock::time_point::min(),
+@@ -52,10 +53,12 @@ class TimerQueue {
+     wait_item->Disarm();
+     QueueTimer(std::move(wait_item));
+ 
+-    // std::jthread auto-joins on destruction
++    // A std::thread has to be joined explicitly; std::jthread is not available in
++    // every standard library (libc++ has no stop_token yet).
++    dispatch_thread_.join();
+   }
+ 
+-  void TimerThreadMain(std::stop_token stop_token) {
++  void TimerThreadMain() {
+     dp::sequence_t next_sequence = 0;
+     const auto comp = [](const std::shared_ptr<WaitItem>& left,
+                          const std::shared_ptr<WaitItem>& right) {
+@@ -64,7 +67,7 @@ class TimerQueue {
+ 
+     set_current_thread_name("rex::thread::TimerQueue");
+ 
+-    while (!stop_token.stop_requested()) {
++    while (!stop_requested_.load()) {
+       {
+         // Consume new wait items and add them to sorted wait queue
+         dp::sequence_t available = claim_strategy_.wait_until_published(
+@@ -136,7 +139,7 @@ class TimerQueue {
+     return wait_item_weak;
+   }
+ 
+-  std::jthread::id dispatch_thread_id() const { return dispatch_thread_.get_id(); }
++  std::thread::id dispatch_thread_id() const { return dispatch_thread_.get_id(); }
+ 
+  private:
+   // This ring buffer will be used to introduce timers queued by the public API
+@@ -149,7 +152,8 @@ class TimerQueue {
+   // This is a _sorted_ (ascending due_) list of active timers managed by a
+   // dedicated thread
+   std::forward_list<std::shared_ptr<WaitItem>> wait_queue_;
+-  std::jthread dispatch_thread_;
++  std::thread dispatch_thread_;
++  std::atomic<bool> stop_requested_{false};
+ };
+ 
+ rex::thread::TimerQueue timer_queue_;
+diff --git a/thirdparty/libmspack b/thirdparty/libmspack
+--- a/thirdparty/libmspack
++++ b/thirdparty/libmspack
+@@ -1 +1 @@
+-Subproject commit 305907723a4e7ab2018e58040059ffb5e77db837
++Subproject commit 305907723a4e7ab2018e58040059ffb5e77db837-dirty
+diff --git a/thirdparty/moltenvk b/thirdparty/moltenvk
+--- a/thirdparty/moltenvk
++++ b/thirdparty/moltenvk
+@@ -1 +1 @@
+-Subproject commit 701747d61a0484e91c205e081a24ca592ffa12b4
++Subproject commit 701747d61a0484e91c205e081a24ca592ffa12b4-dirty
